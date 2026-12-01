@@ -46,6 +46,7 @@
             <option value="sequential">順番</option>
             <option value="pick">選んで出題</option>
             <option value="exam">本番モード(深掘りあり・聞き返しなし)</option>
+            <option value="interview">面接試験モード(AIが深掘り・ベータ版)</option>
           </select>
         </label>
         <p class="hint" id="modeHint" hidden>本番モード: 質問文を隠し、録音・聞き返しはしません。目標時間(なければ設定した既定の時間)を超えると知らせます。</p>
@@ -319,6 +320,14 @@
         </label>
         <button type="button" id="maintSave" class="ghost">メンテナンスの設定を保存</button>
         <hr>
+        <h2>AIの深掘り(面接試験モード)</h2>
+        <p class="hint">AIの利用回数を管理します。停止しても、面接試験モードは、定型の深掘り質問で動きます。</p>
+        <label class="check"><input type="checkbox" id="aiOn"> AIの深掘りを使う</label>
+        <label class="fieldlabel">1人が1日に使える回数(0〜1000)
+          <input id="aiLimit" type="number" inputmode="numeric" min="0" max="1000">
+        </label>
+        <button type="button" id="aiSave" class="ghost">AIの設定を保存</button>
+        <hr>
         <h2>お知らせを投稿する</h2>
         <div class="fields">
           <input id="annTitle" type="text" maxlength="100" placeholder="タイトル">
@@ -411,6 +420,19 @@
       <button id="maintReload" class="primary" type="button">もう一度確認する</button>
       <button id="maintAdmin" class="ghost" type="button">運営者の方はこちら(ログイン)</button>
       <button id="maintLogout" class="ghost" type="button" hidden>ログアウト</button>
+    </div>
+  </div>
+
+    <!-- 面接試験モードの結果(文字起こしの文章。この画面を閉じると消える) -->
+  <div id="ivDlg" class="review" role="dialog" aria-modal="true" aria-labelledby="ivHead" hidden>
+    <div class="review-box">
+      <h2 id="ivHead">面接試験モードの結果</h2>
+      <p class="hint">AIが聞き取った回答の文章です(ベータ版のため、聞き間違いを含みます)。この画面を閉じると、文章は消えます。</p>
+      <ul id="ivList" class="iv-list"></ul>
+      <div class="tut-actions">
+        <button id="ivCopy" class="ghost" type="button">文章をコピー</button>
+        <button id="ivClose" class="primary" type="button">閉じる</button>
+      </div>
     </div>
   </div>
 

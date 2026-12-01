@@ -8,7 +8,7 @@
   const LS_CHECKS = "si_checks_v1";    // AI照合の一致率の推移(この端末だけ。音声や文章は保存しない)
   // 利用規約を改定したら、この日付を変える(terms.html の制定日と合わせる)。
   // 変えると、既存ユーザーにも次回ログイン時に再同意が求められます。
-  const TERMS_VERSION = "2026-11-18.2";
+  const TERMS_VERSION = "2026-11-30";
   const BUCKET = "question-audio";          // Supabase Storage のバケット名
   const MAX_FILE = 10 * 1024 * 1024;        // 音声ファイルの上限 10MB
   const MAX_QUESTIONS = 100;                // 1人あたりの自作質問の上限(DB側にも同じ制限あり)
@@ -122,8 +122,11 @@
   const meta = loadJSON(LS_META, {});
   const checks = loadJSON(LS_CHECKS, {});
   const isExam = () => state.settings.mode === "exam";
-  const isRandomLike = () => state.settings.mode === "random" || isExam();
-  const recOn = () => !!state.settings.recordAnswers && !isExam();     // 本番モードでは録音・聞き返しをしない
+  const isInterview = () => state.settings.mode === "interview";       // 面接試験モード(AIが深掘り)
+  const isRandomLike = () => state.settings.mode === "random" || isExam() || isInterview();
+  const recOn = () => !!state.settings.recordAnswers && !isExam() && !isInterview();     // 本番モード・面接試験モードでは、録音を残さない(聞き返しもしない)
+  const needMic = () => recOn() || isInterview();                       // 面接試験モードは、文字に起こすために、一時的に録音する(保存しない)
+  const weakOn = () => !!state.settings.weakFocus && !isInterview();
   const speedOf = () => { const v = Number(state.settings.speed); return v >= 0.5 && v <= 2 ? v : 1; };
   const qTarget = (id) => { const t = Number(meta[id]?.target); return t > 0 ? t : Number(state.settings.defaultTarget) || 0; };   // 秒。0 = 目標なし
   const qTags = (q) => [...new Set([...(q.tags || []), ...(meta[q.id]?.tags || [])])];
@@ -163,13 +166,13 @@
       const all = playPool();
       let pool = childrenOf(null, all).filter((t) => !state.askedTop.has(t.id));
       // 苦手な質問を多めに: 一巡したあと、苦手な質問(最大3つ)を、もう一度出す
-      if (!pool.length && state.settings.weakFocus && !state.weakRound) {
+      if (!pool.length && weakOn() && !state.weakRound) {
         state.weakRound = true;
         state.weakQueue = weakAll();
         return state.weakQueue.shift() || null;
       }
       if (!pool.length) return null;
-      if (state.settings.weakFocus && !state.weakRound) {          // 一巡目は、苦手な質問ほど先に出やすくする
+      if (weakOn() && !state.weakRound) {          // 一巡目は、苦手な質問ほど先に出やすくする
         const ws = pool.map((t) => 1 + 3 * subtreeWeak(t.id, all));
         let r = Math.random() * ws.reduce((s, x) => s + x, 0), i = 0;
         while (i < pool.length - 1 && (r -= ws[i]) > 0) i++;
@@ -178,7 +181,7 @@
       state.askedTop.add(q.id);
     }
     // 3) この質問に子がいれば、次はその子たちから出す
-    const kids = childrenOf(q.id, playPool());
+    const kids = isInterview() ? [] : childrenOf(q.id, playPool());   // 面接試験モードの深掘りは、AIが作る
     if (kids.length) state.stack.push([...kids]);
     return q;
   }
@@ -196,7 +199,7 @@
       if (state.stack.some((l) => l.length)) return true;
       if (childrenOf(null, playPool()).some((t) => !state.askedTop.has(t.id))) return true;
       if (state.weakQueue && state.weakQueue.length) return true;
-      return !!state.settings.weakFocus && !state.weakRound && weakAll().length > 0;
+      return weakOn() && !state.weakRound && weakAll().length > 0;
     }
     return false;
   }
@@ -209,6 +212,7 @@
     state.weakRound = false;
     state.weakQueue = [];
     state.examLog = [];
+    state.iv = { run: ((state.iv && state.iv.run) || 0) + 1, turn: null, log: [], warned: false };   // 面接試験モードの進行(前の処理は、runの番号で無効にする)
   }
 
   /* ========== 再生 ========== */
@@ -349,7 +353,7 @@
     unlockAll();
     // 録音する設定なら、マイクの許可が決まってから質問を流す(許可の確認中に質問が始まらないように)
     let micWait = Promise.resolve(true);
-    if (recOn()) {
+    if (needMic()) {
       micWait = ensureMic();
       if (!(ans.stream && ans.stream.active) && !ans.denied) $("#status").textContent = "マイクの許可を待っています…";
     }
@@ -409,7 +413,7 @@
   // 回答の録音を始める(質問の再生が終わって「回答してください」になった時)
   function startAnswerRec(token) {
     discardAnswerRec();
-    if (!recOn()) return;
+    if (!needMic()) return;
     ans.startP = ensureMic().then((ok) => {
       if (!ok || token !== state.token || state.phase !== "answering") return;
       const mime = pickRecMime();
@@ -852,7 +856,9 @@
     title.textContent = q && !isExam() && (state.settings.showTitle || state.forceTitle) && phase !== "done" ? q.title : "";
     $("#replayBtn").hidden = isExam() || !(q && (phase === "playing" || phase === "answering"));
     next.classList.toggle("next", phase === "answered");
-    $("#endBtn").hidden = !(phase === "answered" && state.settings.mode !== "pick");   // 途中で切り上げて、記録と聞き返しへ進む
+    next.disabled = phase === "thinking";
+    $("#endBtn").hidden = !(phase === "answered" && state.settings.mode !== "pick");
+    $("#replayBtn").hidden = $("#replayBtn").hidden || phase === "thinking";   // 途中で切り上げて、記録と聞き返しへ進む
 
     if (phase === "idle") {
       status.textContent = state.settings.mode === "pick"
@@ -862,6 +868,9 @@
     } else if (phase === "playing") {
       status.textContent = "質問を再生中…";
       next.textContent = "スキップして次へ";
+    } else if (phase === "thinking") {
+      status.textContent = state.ivStatus || "聞き取っています…";
+      next.textContent = "お待ちください…";
     } else if (phase === "answering") {
       status.textContent = "回答してください";
       next.textContent = "回答終了";
@@ -894,7 +903,9 @@
       switchTab("list");
       return;
     }
+    ivCommitTurn();
     const q = nextQuestion();
+    if (q && isInterview()) state.iv.turn = { main: q, n: ivFollowCount(), done: 0, turns: [], used: [], committed: false };
     if (!q) {
       // 開始時に質問が無い場合は、その場で終了表示。出題の途中で尽きた場合は、記録ページへ移る
       if (state.phase === "idle" || state.phase === "done") {
@@ -920,7 +931,10 @@
     setPhase("done");
     try { switchTab("history"); } catch (e) { console.warn(e); }   // 画面の表示で失敗しても、聞き返しの画面は必ず出す
     discardAnswerRec(); releaseMic();
+    ivCommitTurn();
+    if (state.iv) state.iv.run++;          // 処理中のものがあれば、無効にする
     openReview();          // 録音があれば、聞き返しの画面を(閉じられない形で)出す
+    if (isInterview()) openInterviewSummary();
   }
 
   async function onNext() {
@@ -928,10 +942,13 @@
     if (state.phase === "idle" || state.phase === "done") {
       state.justFinished = false;
       clearAnswerData();
-      if (recOn()) {
+      if (needMic()) {
         unlockAll();                       // マイク許可の確認を待つ間に、タップの効力が切れないよう先に解禁
         state.saving = true;
-        try { await ensureMic(); } finally { state.saving = false; }
+        try {
+          if (isInterview() && !(await ivPrepare())) return;     // 同意の確認と、AIの準備(初回は、ダウンロード)
+          await ensureMic();
+        } finally { state.saving = false; }
       }
       resetSession();
       advance();
@@ -941,6 +958,7 @@
       advance();
       return;
     }
+    if (state.phase === "answering" && isInterview()) { await ivAnswered(stopTimer()); return; }
     if (state.phase === "answering") {    // 回答終了 → 時間を止めて記録(自動では次へ進まない)
       const sec = stopTimer();
       const cur = state.current;
@@ -1688,6 +1706,7 @@
     { tab: "list", title: "質問一覧と原稿", body: "「質問一覧」では、自分の質問を追加できます。各質問の「原稿」ボタンから、暗記したい回答の文章を登録できます。原稿はあなたのアカウントにだけ保存されます。" },
     { tab: "account", title: "回答を録音して聞き返す", body: "「設定」で録音をオンにすると、回答が録音され、終了後にまとめて聞き返せます。録音はこの端末のメモリにだけ置かれ、聞き返し画面を閉じると削除されます。" },
     { tab: "account", title: "AIで暗記を確認(ベータ版)", body: "原稿を登録した質問は、聞き返し画面で「原稿と照合する」を押すと、AIが録音を文字にして、原稿と比べます。音声は端末の外へ送られません。AIは完全ではなく、聞き間違いもあるため、結果は目安です。スマホでは、base の利用をおすすめします。" },
+    { tab: "practice", title: "面接試験モード(ベータ版)", body: "出題モードの「面接試験モード」では、回答をAIが聞き取り、内容に合わせた深掘りの質問をします。深掘りの回数は、ランダムです。音声は端末の外へ出ませんが、文字に起こした「文章」は、外部のAIへ送られます。録音の保存や聞き返しはありません。" },
     { tab: "account", title: "招待コード", body: "招待コードをお持ちの方は、「設定」から入力すると、追加の質問を受け取れます。招待コードの質問は、標準の質問とは別に出題されます。" },
     { tab: "history", title: "記録", body: "回答にかかった時間は、「記録」画面に残ります。練習のたびに見直して、回答の長さを整えてください。" },
   ];
@@ -1918,6 +1937,134 @@
       msg(`${rows.length}件の記録をアカウントに移しました。`);
       await refreshHistory();
     };
+  }
+
+  /* ========== 面接試験モード: 回答を聞き取り、AIがアドリブで深掘りする ==========
+   * ・回答の音声は、この端末の中で文字に起こし、すぐ捨てる(録音の保存・聞き返しはしない)
+   * ・外部のAIに送るのは、文字起こしの「文章」だけ(音声は送らない)
+   * ・1つの質問につき、深掘りの回数は、ランダム(0〜2回) */
+  const IV_FALLBACK = ["具体的なエピソードを、教えていただけますか?", "そのとき、どのような工夫をしましたか?", "なぜ、そのように考えたのですか?", "その経験から、何を学びましたか?", "もう少し詳しく、教えていただけますか?"];
+  const ivFollowCount = () => { const r = Math.random(); return r < 0.35 ? 0 : r < 0.8 ? 1 : 2; };
+  const ivSay = (t) => { state.ivStatus = t; if (state.phase === "thinking") $("#status").textContent = t; };
+  const aiConsentKey = () => "si_ai_consent_" + (state.user ? state.user.id : "x");
+
+  // 開始前: 外部AIへの文章の送信に、同意してもらう。AIモデル(文字起こし)を、先に読み込んでおく
+  async function ivPrepare() {
+    if (!(sb && state.user)) { notify("面接試験モードは、ログインして使います"); return false; }
+    let ok = false; try { ok = localStorage.getItem(aiConsentKey()) === "1"; } catch (_) {}
+    if (!ok) {
+      if (!confirm("面接試験モードでは、あなたの回答を、この端末の中で文字に起こしたあと、その「文章」を、深掘り質問を作るために、外部のAIサービス(Anthropic)へ送信します。音声は、端末の外へ出ません。送信した文章は、運営者のサーバーには保存されません。\n\n続けますか?")) return false;
+      try { localStorage.setItem(aiConsentKey(), "1"); } catch (_) {}
+    }
+    try {
+      state.ivStatus = "文字起こしのAIを準備しています…"; $("#status").textContent = state.ivStatus;
+      await loadModel((t) => { $("#status").textContent = t; });
+    } catch (e) {
+      if (e.cancel) { notify("AIの準備をキャンセルしました"); setPhase(state.phase); return false; }
+      console.warn(e); notify("AIの準備に失敗しました: " + (e.message || e)); setPhase(state.phase); return false;
+    }
+    setPhase(state.phase);
+    return true;
+  }
+
+  // 録音データを、文字にする(終わったら、音声データは残らない)
+  async function ivTranscribe(blob, say) {
+    if (!blob) return "";
+    stt.busy = true;
+    try {
+      await loadModel(say);
+      say("回答を文字に起こしています…");
+      const data = preprocessAudio(await decode16k(blob));
+      await new Promise((r) => setTimeout(r, 30));
+      const out = await sttCall({ type: "run", audio: data }, [data.buffer]);
+      if (IS_MOBILE) stt.model = "";
+      const chunks = out.chunks && out.chunks.length ? out.chunks : [{ text: out.text || "" }];
+      return cleanOutro(chunks, "").trim();
+    } finally { stt.busy = false; }
+  }
+
+  // 深掘りの質問を、AIに作ってもらう。失敗しても止まらないよう、定型の質問に切り替える
+  async function ivAsk(turn) {
+    const last = turn.turns[turn.turns.length - 1];
+    const fallback = () => {
+      const left = IV_FALLBACK.filter((x) => !turn.used.includes(x));
+      return (left.length ? left : IV_FALLBACK)[Math.floor(Math.random() * (left.length || IV_FALLBACK.length))];
+    };
+    try {
+      const body = { question: turn.main.title, answer: last.a, history: turn.turns.slice(0, -1).map((t) => ({ q: t.q, a: t.a })) };
+      if (turn.turns.length > 1) body.current_question = last.q;
+      const res = await Promise.race([sb.functions.invoke("interview-followup", { body }), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 25000))]);
+      if (res.error) {
+        let reason = "";
+        try { reason = (await res.error.context.json()).error; } catch (_) {}
+        const msg = { limit: "今日のAIの利用回数の上限に達したため、定型の深掘りに切り替えます", disabled: "AIの深掘りは、現在停止中のため、定型の深掘りに切り替えます", maintenance: "メンテナンス中のため、定型の深掘りに切り替えます" }[reason];
+        throw Object.assign(new Error(reason || "error"), { userMsg: msg });
+      }
+      const q = res.data && res.data.question;
+      if (!q) throw new Error("empty");
+      return q;
+    } catch (e) {
+      console.warn("AIの深掘り:", e);
+      if (!state.iv.warned) { state.iv.warned = true; notify(e.userMsg || "AIの深掘りを作れなかったため、定型の質問に切り替えます(Supabaseの設定を確認してください)"); }
+      return fallback();
+    }
+  }
+
+  function ivCommitTurn() {
+    const t = state.iv && state.iv.turn;
+    if (!t) return;
+    if (t.turns.length) state.iv.log.push({ title: t.main.title, turns: t.turns });
+    state.iv.turn = null;
+  }
+
+  // 「回答終了」を押した後の流れ: 録音を止める → 文字にする → (深掘りがあれば)AIが質問する → 次の回答へ
+  async function ivAnswered(sec) {
+    const iv = state.iv, run = iv.run, cur = state.current, turn = iv.turn;
+    if (!turn || !cur) return;
+    state.saving = true;
+    let text = "";
+    try {
+      const blob = await stopAnswerRec();
+      if (turn.turns.length === 0 && sec !== null) {                    // 回答時間は、最初の回答だけを記録する
+        $("#timer").textContent = fmt(sec);
+        await saveAnswer(turn.main, sec);
+        try { renderStreak(); } catch (e) { console.warn(e); }
+      }
+      setPhase("thinking"); ivSay("回答を聞き取っています…");
+      try { text = await ivTranscribe(blob, ivSay); }
+      catch (e) { if (!e.cancel) { console.warn(e); notify("聞き取りに失敗しました: " + (e.message || e)); } }
+      if (run !== state.iv.run) return;
+      const usable = text.replace(/\s/g, "").length >= 6;
+      turn.turns.push({ q: cur.title, a: text, sec: sec === null ? null : Math.round(sec) });
+      if (turn.done < turn.n && usable) {
+        ivSay("深掘りの質問を考えています…");
+        const fq = await ivAsk(turn);
+        if (run !== state.iv.run) return;
+        turn.done++; turn.used.push(fq);
+        play({ id: `ai:${run}:${turn.main.id}:${turn.done}`, title: fq, synthetic: true });
+        return;
+      }
+      if (!usable) notify("うまく聞き取れませんでした。声の大きさや、マイクの位置を確認してください");
+    } finally { state.saving = false; }
+    ivCommitTurn();                                                      // この質問は、ここまで
+    if (!hasMore()) { finishSession(); return; }
+    setPhase("answered");
+  }
+
+  function openInterviewSummary() {
+    const log = (state.iv && state.iv.log) || [];
+    if (!log.length || !$("#ivDlg")) return;
+    $("#ivList").innerHTML = log.map((m, i) => `<li><strong>${i + 1}. ${esc(m.title)}</strong>` + m.turns.map((t, k) =>
+      `<div class="iv-turn"><span class="iv-q">${k === 0 ? "質問" : "深掘り"}: ${esc(t.q)}</span><span class="iv-a">${t.a ? esc(t.a) : "(聞き取れませんでした)"}</span>${t.sec != null ? `<small>回答時間 ${fmtT(t.sec)}</small>` : ""}</div>`).join("") + `</li>`).join("");
+    $("#ivDlg").hidden = false;
+  }
+  function ivPlainText() {
+    return ((state.iv && state.iv.log) || []).map((m, i) => `${i + 1}. ${m.title}\n` + m.turns.map((t, k) => `  ${k === 0 ? "質問" : "深掘り"}: ${t.q}\n  回答: ${t.a || "(聞き取れませんでした)"}`).join("\n")).join("\n\n");
+  }
+  function bindInterviewUI() {
+    if (!$("#ivDlg")) return;
+    $("#ivClose").onclick = () => { $("#ivDlg").hidden = true; $("#ivList").innerHTML = ""; if (state.iv) state.iv.log = []; };
+    $("#ivCopy").onclick = async () => { try { await navigator.clipboard.writeText(ivPlainText()); notify("コピーしました"); } catch (_) { notify("コピーできませんでした"); } };
   }
 
   /* ========== Excelの問答集から、質問と原稿をまとめて取り込む ========== */
@@ -2273,6 +2420,10 @@
       const r = data && data[0];
       state.maint = { on: !!r?.maintenance, message: r?.message || "" };
     } catch (e) { console.warn(e); return; }
+    try {      // AIの設定は、別に読む(step12 未実行でも、他の機能に影響しないように)
+      const { data, error } = await sb.from("app_status").select("ai_enabled,ai_daily_limit").eq("id", 1);
+      if (!error && data && data[0]) state.ai = { on: data[0].ai_enabled !== false, limit: data[0].ai_daily_limit ?? 40 };
+    } catch (_) {}
     applyMaintenance();
     renderMaintAdmin();
   }
@@ -2337,6 +2488,7 @@
     if (!$("#maintOn") || document.activeElement === $("#maintText")) return;
     $("#maintOn").checked = !!state.maint?.on;
     $("#maintText").value = state.maint?.message || "";
+    if ($("#aiOn") && document.activeElement !== $("#aiLimit")) { $("#aiOn").checked = !state.ai || state.ai.on; $("#aiLimit").value = state.ai ? state.ai.limit : 40; }
     $("#maintState").textContent = state.maint?.on ? "現在: メンテナンス中(一般のユーザーは利用できません)" : "現在: 通常どおり利用できます";
   }
   function renderAnnAdmin() {
@@ -2361,6 +2513,13 @@
       if (error) { console.warn(error); msg("保存に失敗しました。(Supabaseで step10 のSQLを実行済みか確認してください)"); return; }
       msg(on ? "メンテナンスを開始しました。" : "メンテナンスを終了しました。");
       await loadStatus();
+    };
+    if ($("#aiSave")) $("#aiSave").onclick = async () => {
+      const lim = parseInt($("#aiLimit").value, 10);
+      if (!(lim >= 0 && lim <= 1000)) { msg("回数は、0〜1000で入力してください。"); return; }
+      const { error } = await sb.rpc("admin_set_ai", { p_enabled: $("#aiOn").checked, p_limit: lim });
+      if (error) { console.warn(error); msg("保存に失敗しました。(Supabaseで step12 のSQLを実行済みか確認してください)"); return; }
+      msg("AIの設定を保存しました。"); await loadStatus();
     };
     $("#annPost").onclick = async () => {
       const title = $("#annTitle").value.trim(); if (!title) { msg("タイトルを入力してください。"); return; }
@@ -2393,7 +2552,13 @@
   function bindExtraSettings() {
     const save = () => saveJSON(LS_SETTINGS, state.settings);
     const reset = () => { stopAudio(); resetTimer(); clearAnswerData(); state.current = null; setPhase("idle"); };
-    const modeHint = () => { if ($("#modeHint")) $("#modeHint").hidden = !isExam(); };
+    const modeHint = () => {
+      const h = $("#modeHint"); if (!h) return;
+      h.hidden = !(isExam() || isInterview());
+      h.textContent = isInterview()
+        ? "面接試験モード(ベータ版): 回答を端末内で文字に起こし、その「文章」を外部のAI(Anthropic)に送って、深掘りの質問をします。録音は保存されず、聞き返しもありません。深掘りの回数は、ランダム(0〜2回)です。PCでの利用をおすすめします。"
+        : "本番モード: 質問文を隠し、録音・聞き返しはしません。目標時間(なければ設定した既定の時間)を超えると知らせます。";
+    };
     modeHint();
     $("#mode").addEventListener("change", modeHint);
     if ($("#speed")) { $("#speed").value = String(speedOf()); $("#speed").onchange = (e) => { state.settings.speed = Number(e.target.value); save(); try { audio.playbackRate = speedOf(); } catch (_) {} }; }
@@ -2460,6 +2625,7 @@
     bindMetaUI();
     bindEditUI();
     bindXlUI();
+    bindInterviewUI();
     bindExtraSettings();
     bindAnnouncementUI();
     if ($("#review")) bindReviewUI();
