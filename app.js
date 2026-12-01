@@ -2067,6 +2067,31 @@
     $("#ivCopy").onclick = async () => { try { await navigator.clipboard.writeText(ivPlainText()); notify("コピーしました"); } catch (_) { notify("コピーできませんでした"); } };
   }
 
+  /* ========== アプリとしてインストール(PWA) ========== */
+  let deferredInstall = null;
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; renderInstall(); });
+  window.addEventListener("appinstalled", () => { deferredInstall = null; renderInstall(); });
+  function renderInstall() {
+    const btn = $("#installBtn"), hint = $("#installHint"); if (!btn) return;
+    const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+    btn.hidden = !deferredInstall || standalone;
+    const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua);
+    hint.textContent = standalone ? "アプリとして開いています。"
+      : deferredInstall ? "インストールすると、デスクトップやスタートメニューから、アプリとして開けます。"
+      : ios ? "iPhone / iPad は、Safari の共有ボタンから「ホーム画面に追加」を選んでください。"
+      : "パソコンの Chrome / Edge では、アドレスバーの右側のインストールのアイコン、またはメニューの「アプリとしてインストール」から、インストールできます。(Safari や Firefox のパソコン版は、非対応です)";
+  }
+  function bindInstallUI() {
+    if (!$("#installBtn")) return;
+    $("#installBtn").onclick = async () => {
+      if (!deferredInstall) return;
+      deferredInstall.prompt();
+      try { await deferredInstall.userChoice; } catch (_) {}
+      deferredInstall = null; renderInstall();
+    };
+    renderInstall();
+  }
+
   /* ========== Excelの問答集から、質問と原稿をまとめて取り込む ========== */
   const xl = { items: [] };
   const xlMsg = (t) => { $("#xlMsg").textContent = t; };
@@ -2626,6 +2651,7 @@
     bindEditUI();
     bindXlUI();
     bindInterviewUI();
+    bindInstallUI();
     bindExtraSettings();
     bindAnnouncementUI();
     if ($("#review")) bindReviewUI();

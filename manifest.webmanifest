@@ -3,10 +3,10 @@
   "short_name": "面接練習",
   "description": "録音した質問を流して、回答時間を記録する面接練習アプリ",
   "lang": "ja",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
   "background_color": "#1f3a34",
   "theme_color": "#1f3a34",
   "icons": [
