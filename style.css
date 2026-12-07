@@ -343,9 +343,19 @@ button.edit { background: transparent; border: 1px solid var(--line); border-rad
 .xl-sc { display: block; margin-top: 4px; color: var(--muted); font-size: .75rem; word-break: break-all; }
 
 /* 面接試験モードの結果 */
-.iv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.iv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; align-content: start; overflow-y: auto; min-height: 0; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 .iv-list > li { display: grid; gap: 6px; }
 .iv-turn { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .iv-q { font-size: .8rem; color: var(--muted); }
 .iv-a { white-space: pre-wrap; line-height: 1.6; }
 .iv-turn small { color: var(--muted); }
+
+/* 選んだ質問のチェック */
+input.pk { flex: none; width: 22px; height: 22px; margin: 0 2px 0 0; accent-color: var(--accent); }
+.pickbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.pickbar span { flex: 1 1 auto; font-weight: 700; }
+.pickbar button { flex: none; }
+#pickInfo button { margin-left: 8px; }
+.pickbar button { padding: 6px 12px; min-height: 0; font-size: .9rem; }
+.pickbar span { flex: 1 1 100%; }
+#pickInfo button { padding: 4px 10px; min-height: 0; }

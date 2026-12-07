@@ -40,16 +40,22 @@
       </div>
       <div id="streakBar" class="streak" aria-live="polite"></div>
       <div class="settings">
-        <label>出題モード
-          <select id="mode">
-            <option value="random">ランダム(深掘りあり)</option>
-            <option value="sequential">順番</option>
-            <option value="pick">選んで出題</option>
-            <option value="exam">本番モード(深掘りあり・聞き返しなし)</option>
+        <label>モード
+          <select id="kind">
+            <option value="practice">練習モード(録音・聞き返しができる)</option>
+            <option value="exam">本番モード(質問文を隠す・聞き返しなし)</option>
             <option value="interview">面接試験モード(AIが深掘り・ベータ版)</option>
           </select>
         </label>
-        <p class="hint" id="modeHint" hidden>本番モード: 質問文を隠し、録音・聞き返しはしません。目標時間(なければ設定した既定の時間)を超えると知らせます。</p>
+        <label>出題の順番
+          <select id="order">
+            <option value="random">ランダム</option>
+            <option value="sequential">順番</option>
+            <option value="pick">選んだ質問(質問一覧でチェック)</option>
+          </select>
+        </label>
+        <p class="hint" id="modeHint"></p>
+        <p class="hint" id="pickInfo" hidden><span id="pickInfoText"></span> <button id="pickGo" class="ghost" type="button">質問一覧で選ぶ</button></p>
         <label hidden>出題する質問
           <select id="source"><option value="default">標準の質問(自分で追加した質問を含む)</option></select>
           <small class="hint">標準の質問と、招待コードの質問は、同時には出題されません。</small>
@@ -117,7 +123,8 @@
 
     <!-- 質問一覧 -->
     <section id="view-list" class="view">
-      <p class="hint">▶ を押すと、その質問だけを出題します。字下げは「深掘り質問」を表します。</p>
+      <p class="hint">左のチェックボックスで質問を選び、「出題の順番」を「選んだ質問」にすると、チェックした質問を、すべて出題します。▶ を押すと、その質問だけを出題します。字下げは「深掘り質問」を表します。</p>
+      <div class="pickbar"><span id="pickCount">選んだ質問: 0問</span><button id="pickAll" class="ghost" type="button">すべて選ぶ</button><button id="pickNone" class="ghost" type="button">すべて外す</button></div>
 
       <h2>標準の質問</h2>
       <ul id="list" class="qlist"></ul>

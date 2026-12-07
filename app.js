@@ -38,7 +38,7 @@
 
   const IS_MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const state = {
-    settings: { mode: "random", timerBase: "end", showTitle: true, recordAnswers: false, source: "default", sttModel: IS_MOBILE ? "Xenova/whisper-base" : "Xenova/whisper-small",
+    settings: { timerBase: "end", showTitle: true, recordAnswers: false, source: "default", sttModel: IS_MOBILE ? "Xenova/whisper-base" : "Xenova/whisper-small",
       speed: 1, defaultTarget: 60, weakFocus: false, tagFilter: "", remindTime: "", ...loadJSON(LS_SETTINGS, {}) },
     local: loadJSON(LS_HISTORY, []),   // この端末に保存した記録
     history: [],                       // 画面に表示する記録(ログイン中=アカウント / 未ログイン=端末)
@@ -121,9 +121,23 @@
   /* ========== 質問ごとの目標時間・タグ / 苦手の判定 / 本番モード ========== */
   const meta = loadJSON(LS_META, {});
   const checks = loadJSON(LS_CHECKS, {});
-  const isExam = () => state.settings.mode === "exam";
-  const isInterview = () => state.settings.mode === "interview";       // 面接試験モード(AIが深掘り)
-  const isRandomLike = () => state.settings.mode === "random" || isExam() || isInterview();
+  // モード(kind)と、出題の順番(order)は、別々に選ぶ
+  //   kind  : practice(練習) / exam(本番) / interview(面接試験・AIが深掘り)
+  //   order : random(ランダム) / sequential(順番) / pick(質問一覧でチェックした質問)
+  (function migrateSettings() {
+    const s = state.settings, m = s.mode;               // 以前の「出題モード」の設定を引き継ぐ
+    if (!["practice", "exam", "interview"].includes(s.kind)) s.kind = m === "exam" || m === "interview" ? m : "practice";
+    if (!["random", "sequential", "pick"].includes(s.order)) s.order = m === "sequential" || m === "pick" ? m : "random";
+  })();
+  const LS_PICK = "si_pick_v1";           // 「選んだ質問」のチェック(この端末だけ)
+  const picks = new Set(loadJSON(LS_PICK, []));
+  const savePicks = () => saveJSON(LS_PICK, [...picks]);
+  const pickCount = () => getQuestions().filter((q) => picks.has(q.id)).length;
+  const isExam = () => state.settings.kind === "exam";
+  const isInterview = () => state.settings.kind === "interview";       // 面接試験モード(AIが深掘り)
+  const ord = () => state.settings.order;
+  const modeKey = () => (state.settings.kind === "practice" ? state.settings.order : state.settings.kind);   // 記録に残す名前
+  const isRandomLike = () => !state.seqMode;          // ランダム出題か(1問だけの出題・順番・選んだ質問は、並んだ順に出す)
   const recOn = () => !!state.settings.recordAnswers && !isExam() && !isInterview();     // 本番モード・面接試験モードでは、録音を残さない(聞き返しもしない)
   const needMic = () => recOn() || isInterview();                       // 面接試験モードは、文字に起こすために、一時的に録音する(保存しない)
   const weakOn = () => !!state.settings.weakFocus && !isInterview();
@@ -188,26 +202,29 @@
 
   function nextQuestion() {
     if (isRandomLike()) return pickRandom();
-    if (state.settings.mode === "sequential") return state.order[state.seqIndex++] ?? null;
-    return null; // pick モードは一覧から選ぶ
+    return state.order[state.seqIndex++] ?? null;
   }
 
   // この後に出す質問が、まだ残っているか
   function hasMore() {
-    if (state.settings.mode === "sequential") return state.seqIndex < state.order.length;
-    if (isRandomLike()) {
-      if (state.stack.some((l) => l.length)) return true;
-      if (childrenOf(null, playPool()).some((t) => !state.askedTop.has(t.id))) return true;
-      if (state.weakQueue && state.weakQueue.length) return true;
-      return weakOn() && !state.weakRound && weakAll().length > 0;
-    }
-    return false;
+    if (!isRandomLike()) return state.seqIndex < state.order.length;
+    if (state.stack.some((l) => l.length)) return true;
+    if (childrenOf(null, playPool()).some((t) => !state.askedTop.has(t.id))) return true;
+    if (state.weakQueue && state.weakQueue.length) return true;
+    return weakOn() && !state.weakRound && weakAll().length > 0;
   }
 
   function resetSession() {
     state.stack = [];
     state.askedTop.clear();
-    state.order = flatten(null, 0, playPool());
+    state.seqMode = !!state.oneShot || ord() !== "random";
+    if (state.oneShot) {                                  // 質問一覧の ▶: その質問だけ
+      const one = getQuestions().find((x) => x.id === state.oneShot);
+      state.order = one ? [{ ...one, depth: 0 }] : [];
+      state.oneShot = null;
+    } else if (ord() === "pick") state.order = flatten(null, 0, getQuestions()).filter((q) => picks.has(q.id));   // チェックした質問を、一覧の順に
+    else if (isInterview()) state.order = childrenOf(null, playPool());                                        // 面接試験の順番出題は、トップ階層の質問だけ(深掘りはAI)
+    else state.order = flatten(null, 0, playPool());
     state.seqIndex = 0;
     state.weakRound = false;
     state.weakQueue = [];
@@ -857,14 +874,14 @@
     $("#replayBtn").hidden = isExam() || !(q && (phase === "playing" || phase === "answering"));
     next.classList.toggle("next", phase === "answered");
     next.disabled = phase === "thinking";
-    $("#endBtn").hidden = !(phase === "answered" && state.settings.mode !== "pick");
+    $("#endBtn").hidden = phase !== "answered";
     $("#replayBtn").hidden = $("#replayBtn").hidden || phase === "thinking";   // 途中で切り上げて、記録と聞き返しへ進む
 
     if (phase === "idle") {
-      status.textContent = state.settings.mode === "pick"
-        ? "「質問一覧」から出題する質問を選んでください"
+      status.textContent = ord() === "pick"
+        ? (pickCount() ? `選んだ質問(${pickCount()}問)を、順に出題します。スタートを押してください` : "「質問一覧」で、出題する質問にチェックしてください")
         : "スタートを押すと最初の質問が流れます";
-      next.textContent = state.settings.mode === "pick" ? "質問を選ぶ" : "スタート";
+      next.textContent = ord() === "pick" && !pickCount() ? "質問を選ぶ" : "スタート";
     } else if (phase === "playing") {
       status.textContent = "質問を再生中…";
       next.textContent = "スキップして次へ";
@@ -876,7 +893,7 @@
       next.textContent = "回答終了";
     } else if (phase === "answered") {
       status.textContent = "回答時間を記録しました";
-      next.textContent = state.settings.mode === "pick" ? "質問一覧へ戻る" : "次の質問へ";
+      next.textContent = "次の質問へ";
     } else if (phase === "done") {
       status.textContent = "すべての質問が終了しました";
       next.textContent = "もう一度はじめる";
@@ -896,13 +913,6 @@
 
   /* ========== ボタン操作 ========== */
   function advance() {
-    if (state.settings.mode === "pick") {
-      stopAudio(); resetTimer();
-      state.current = null;
-      setPhase("idle");
-      switchTab("list");
-      return;
-    }
     ivCommitTurn();
     const q = nextQuestion();
     if (q && isInterview()) state.iv.turn = { main: q, n: ivFollowCount(), done: 0, turns: [], used: [], committed: false };
@@ -976,7 +986,7 @@
         }
       } finally { state.saving = false; }
       // これが最後の質問だった場合は、保存したあと、自動で記録ページへ移る
-      if (state.settings.mode !== "pick" && !hasMore()) { finishSession(); return; }
+      if (!hasMore()) { finishSession(); return; }
       setPhase("answered");
       if (sec !== null && cur) {
         const tg = qTarget(cur.id);
@@ -986,7 +996,6 @@
         }
         $("#timer").classList.toggle("over", tg > 0 && sec > tg);
       }
-      if (state.settings.mode === "pick") { releaseMic(); openReview(); }   // 1問ずつ出題する時は、その場で聞き返す
       return;
     }
     advance();                            // answered → 次の質問へ
@@ -997,7 +1006,7 @@
       question_id: q.id,
       title: q.title,
       seconds: Math.round(seconds * 10) / 10,
-      mode: state.settings.mode,
+      mode: modeKey(),
       created_at: new Date().toISOString()
     };
     if (state.user && sb) {
@@ -1027,6 +1036,7 @@
   };
   const rowHtml = (q) => `
     <li style="--d:${q.depth}">
+      <input type="checkbox" class="pk" data-pk="${esc(q.id)}" ${picks.has(q.id) ? "checked" : ""} aria-label="「${esc(q.title)}」を、選んだ質問に入れる">
       <span class="t">${esc(q.title)}${q.parentLabel ? `<small class="sub">「${esc(q.parentLabel)}」の深掘り</small>` : ""}${metaChips(q)}</span>
       ${q.imported ? '<span class="badge own">限定</span>' : ""}
       <button class="meta" data-meta="${esc(q.id)}" aria-label="目標時間・タグを設定">⚙</button>
@@ -1036,6 +1046,13 @@
       ${q.owner_id ? `<button class="del" data-del="${esc(q.id)}">削除</button>` : ""}
     </li>`;
 
+  function updatePickUI() {
+    const n = pickCount();
+    if ($("#pickCount")) $("#pickCount").textContent = `選んだ質問: ${n}問`;
+    const info = $("#pickInfo");
+    if (info) { info.hidden = ord() !== "pick"; $("#pickInfoText").textContent = `選んだ質問: ${n}問(質問一覧でチェックします)`; }
+    if (state.phase === "idle" || state.phase === "done") setPhase(state.phase);
+  }
   function renderList() {
     renderTagFilter();
     $("#list").innerHTML = flatten(null, 0, defaults()).map(rowHtml).join("");
@@ -1043,6 +1060,7 @@
     $("#myList").innerHTML = mine.length
       ? mine.map(rowHtml).join("")
       : `<li class="empty">まだありません。下のフォームから追加できます。</li>`;
+    try { updatePickUI(); } catch (_) {}
   }
 
   function renderParentOptions() {
@@ -1701,12 +1719,12 @@
   /* ========== 初回ログイン時の使い方ガイド ========== */
   const TUTORIAL = [
     { tab: "practice", title: "ようこそ", body: "「セルフ面接練習」は、面接の質問を音声で聞き、声に出して答える練習ができるアプリです。ここから、使い方を1分ほどで説明します。" },
-    { tab: "practice", title: "練習する", body: "「練習」画面で出題モード(ランダム・順番・選んで出題)を選び、スタートを押すと、質問が音声で流れます。質問を聞いたら、声に出して答えてください。ランダムでは、深掘りの質問も出ます。" },
-    { tab: "practice", title: "目標時間・苦手・本番モード", body: "質問ごとに目標時間を決めると、超えたときにタイマーが色づきます(質問一覧の ⚙ から設定)。「苦手な質問を多めに出す」をオンにすると、時間が長い質問や、照合の一致率が低い質問を、もう一度出します。出題モードの「本番モード」は、質問文を隠し、聞き返しなしで、制限時間つきで練習します。" },
+    { tab: "practice", title: "練習する", body: "「練習」画面で、モード(練習・本番・面接試験)と、出題の順番(ランダム・順番・選んだ質問)を、別々に選べます。スタートを押すと、質問が音声で流れます。質問を聞いたら、声に出して答えてください。「選んだ質問」は、質問一覧でチェックした質問を、すべて出題します。" },
+    { tab: "practice", title: "目標時間・苦手・本番モード", body: "質問ごとに目標時間を決めると、超えたときにタイマーが色づきます(質問一覧の ⚙ から設定)。「苦手な質問を多めに出す」をオンにすると、時間が長い質問や、照合の一致率が低い質問を、もう一度出します。モードの「本番モード」は、質問文を隠し、聞き返しなしで、制限時間つきで練習します。" },
     { tab: "list", title: "質問一覧と原稿", body: "「質問一覧」では、自分の質問を追加できます。各質問の「原稿」ボタンから、暗記したい回答の文章を登録できます。原稿はあなたのアカウントにだけ保存されます。" },
     { tab: "account", title: "回答を録音して聞き返す", body: "「設定」で録音をオンにすると、回答が録音され、終了後にまとめて聞き返せます。録音はこの端末のメモリにだけ置かれ、聞き返し画面を閉じると削除されます。" },
     { tab: "account", title: "AIで暗記を確認(ベータ版)", body: "原稿を登録した質問は、聞き返し画面で「原稿と照合する」を押すと、AIが録音を文字にして、原稿と比べます。音声は端末の外へ送られません。AIは完全ではなく、聞き間違いもあるため、結果は目安です。スマホでは、base の利用をおすすめします。" },
-    { tab: "practice", title: "面接試験モード(ベータ版)", body: "出題モードの「面接試験モード」では、回答をAIが聞き取り、内容に合わせた深掘りの質問をします。深掘りの回数は、ランダムです。音声は端末の外へ出ませんが、文字に起こした「文章」は、外部のAIへ送られます。録音の保存や聞き返しはありません。" },
+    { tab: "practice", title: "面接試験モード(ベータ版)", body: "モードの「面接試験モード」では、回答をAIが聞き取り、内容に合わせた深掘りの質問をします。深掘りの回数は、ランダムです。音声は端末の外へ出ませんが、文字に起こした「文章」は、外部のAIへ送られます。録音の保存や聞き返しはありません。" },
     { tab: "account", title: "招待コード", body: "招待コードをお持ちの方は、「設定」から入力すると、追加の質問を受け取れます。招待コードの質問は、標準の質問とは別に出題されます。" },
     { tab: "history", title: "記録", body: "回答にかかった時間は、「記録」画面に残ります。練習のたびに見直して、回答の長さを整えてください。" },
   ];
@@ -2000,6 +2018,7 @@
         const msg = { limit: "今日のAIの利用回数の上限に達したため、定型の深掘りに切り替えます", disabled: "AIの深掘りは、現在停止中のため、定型の深掘りに切り替えます", maintenance: "メンテナンス中のため、定型の深掘りに切り替えます" }[reason];
         throw Object.assign(new Error(reason || "error"), { userMsg: msg });
       }
+      if (res.data && res.data.skip) return null;        // 回答に沿った質問が作れない(無関係・聞き取り不良など)ときは、深掘りしない
       const q = res.data && res.data.question;
       if (!q) throw new Error("empty");
       return q;
@@ -2040,9 +2059,12 @@
         ivSay("深掘りの質問を考えています…");
         const fq = await ivAsk(turn);
         if (run !== state.iv.run) return;
-        turn.done++; turn.used.push(fq);
-        play({ id: `ai:${run}:${turn.main.id}:${turn.done}`, title: fq, synthetic: true });
-        return;
+        if (fq) {
+          turn.done++; turn.used.push(fq);
+          play({ id: `ai:${run}:${turn.main.id}:${turn.done}`, title: fq, synthetic: true });
+          return;
+        }
+        // fq が null: 回答に沿った質問が作れないので、この質問は、ここで終える
       }
       if (!usable) notify("うまく聞き取れませんでした。声の大きさや、マイクの位置を確認してください");
     } finally { state.saving = false; }
@@ -2579,13 +2601,15 @@
     const reset = () => { stopAudio(); resetTimer(); clearAnswerData(); state.current = null; setPhase("idle"); };
     const modeHint = () => {
       const h = $("#modeHint"); if (!h) return;
-      h.hidden = !(isExam() || isInterview());
       h.textContent = isInterview()
         ? "面接試験モード(ベータ版): 回答を端末内で文字に起こし、その「文章」を外部のAI(Anthropic)に送って、深掘りの質問をします。録音は保存されず、聞き返しもありません。深掘りの回数は、ランダム(0〜2回)です。PCでの利用をおすすめします。"
-        : "本番モード: 質問文を隠し、録音・聞き返しはしません。目標時間(なければ設定した既定の時間)を超えると知らせます。";
+        : isExam()
+          ? "本番モード: 質問文を隠し、録音・聞き返しはしません。目標時間(なければ設定した既定の時間)を超えると知らせます。"
+          : "練習モード: 質問を聞いて答えます。「回答を録音する」をオンにすると、あとで聞き返せます。";
+      try { updatePickUI(); } catch (_) {}
     };
     modeHint();
-    $("#mode").addEventListener("change", modeHint);
+    window.__modeHint = modeHint;
     if ($("#speed")) { $("#speed").value = String(speedOf()); $("#speed").onchange = (e) => { state.settings.speed = Number(e.target.value); save(); try { audio.playbackRate = speedOf(); } catch (_) {} }; }
     if ($("#defaultTarget")) {
       $("#defaultTarget").value = state.settings.defaultTarget || "";
@@ -2609,11 +2633,17 @@
 
   /* ========== 初期化 ========== */
   function init() {
-    $("#mode").value = state.settings.mode;
+    $("#kind").value = state.settings.kind;
+    $("#order").value = state.settings.order;
     $("#timerBase").value = state.settings.timerBase;
     $("#showTitle").checked = state.settings.showTitle;
 
-    $("#mode").onchange = (e) => { state.settings.mode = e.target.value; saveJSON(LS_SETTINGS, state.settings); stopAudio(); resetTimer(); clearAnswerData(); state.current = null; setPhase("idle"); };
+    const onModeChange = () => {
+      state.settings.kind = $("#kind").value; state.settings.order = $("#order").value;
+      saveJSON(LS_SETTINGS, state.settings); stopAudio(); resetTimer(); clearAnswerData(); state.current = null; setPhase("idle");
+      if (window.__modeHint) window.__modeHint();
+    };
+    $("#kind").onchange = onModeChange; $("#order").onchange = onModeChange;
     if ($("#source")) {
       $("#source").onchange = (e) => {
         state.settings.source = e.target.value; saveJSON(LS_SETTINGS, state.settings);
@@ -2659,7 +2689,9 @@
 
     $("#endBtn").onclick = () => { if (state.phase === "answered" && !state.saving) finishSession(); };
     $("#nextBtn").onclick = () => {
-      if (state.settings.mode === "pick" && (state.phase === "idle" || state.phase === "done")) return switchTab("list");
+      if ((state.phase === "idle" || state.phase === "done") && ord() === "pick" && !state.oneShot && !pickCount()) {
+        notify("質問一覧で、出題する質問にチェックしてください"); return switchTab("list");
+      }
       onNext();
     };
     $("#replayBtn").onclick = () => { if (state.current) play(state.current); };
@@ -2679,12 +2711,19 @@
       if (!btn) return;
       const q = getQuestions().find((x) => x.id === btn.dataset.id);
       if (!q) return;
-      state.settings.mode = "pick";
-      $("#mode").value = "pick";
-      saveJSON(LS_SETTINGS, state.settings);
+      if (state.phase !== "idle" && state.phase !== "done") { notify("練習中です。先に、いまの練習を終了してください"); return; }
+      state.oneShot = q.id;                    // この質問だけを、いまのモードで出題する
       switchTab("practice");
-      play(q);
+      onNext();
     };
+    $("#view-list").onchange = (e) => {
+      const c = e.target.closest("input.pk"); if (!c) return;
+      if (c.checked) picks.add(c.dataset.pk); else picks.delete(c.dataset.pk);
+      savePicks(); updatePickUI();
+    };
+    if ($("#pickAll")) $("#pickAll").onclick = () => { document.querySelectorAll("#view-list input.pk").forEach((c) => { c.checked = true; picks.add(c.dataset.pk); }); savePicks(); updatePickUI(); };
+    if ($("#pickNone")) $("#pickNone").onclick = () => { document.querySelectorAll("#view-list input.pk").forEach((c) => { c.checked = false; }); picks.clear(); savePicks(); updatePickUI(); };
+    if ($("#pickGo")) $("#pickGo").onclick = () => switchTab("list");
     $("#addForm").onsubmit = addQuestion;
     $("#recStart").onclick = startRecording;
     $("#recStop").onclick = stopRecording;
